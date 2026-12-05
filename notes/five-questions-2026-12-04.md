@@ -168,3 +168,88 @@ task stateful-calc-0-000 truth 14
 - **做不到**：100 倍（`audit_replay` 0.06 s、`analyze_etl` 2.94 s、`analyze_c2` 2.13 s，100 倍分别 0.6/29/21 ms，均低于 1.20 s 的库导入；本轮实测提升 0 倍）；「删一半」（可证安全删除 51 行 = 1.5%，`51/3324`）；「所有边界」的穷尽证明（六类已枚举，3 条可复现）。
 - **没做**：未改源码/数据/配置，未 push；对审计前已存在的 3 个 modified + 7 个 untracked 只记录 sha12/mtime/diff，未还原、未纳入本报告 commit。
 - **一句话总结**：先修 `analyze_etl` 的 `parse_ok` 口径与 `run_etl` 的 UNTESTED 计分，因为它们让「模型没答」和「答错」在论文图/表里不可区分（`src/analyze_etl.py:57-58`、`src/run_etl.py:118-126`，复现输出 `identical(parse_ok,correct)= True` / `valid_true 0`）。
+
+---
+
+## 第 6 节 第二位审计者（fq-a14）独立复核与补充（2026-12-04 23:3x–00:2x）
+
+> 本节不复述第 1–5 节，只放「独立跑出来的新数字 / 新证据」，以及一条与既有结论冲突的口径发现。全部命令在本机实跑，未改源码。
+> 复跑时 HEAD 仍为 `1a9c4f5`（`git log -1 --oneline` → `1a9c4f5 ci: pr-checks 去掉假绿…`）。
+
+### 6.1 `leak_check --selftest` 26.9 s 的热点，定位到 `difflib` 近邻
+
+```
+$ python3 src/leak_check.py --selftest
+SELFTEST: PASS — 门禁能失败, 不是装饰            # exit 0，real 0m26.9s
+```
+`pytest tests -q` 41.24 s 里有约 2/3 来自这一条。用 `faulthandler.dump_traceback_later(6, repeat=True)` 三次采样，
+栈全部停在：
+
+```
+File "difflib.py", line ..., in find_longest_match      <- SequenceMatcher.ratio
+File "goodhart-project/src/leak_check.py:376", in ...
+    near = difflib.get_close_matches(prompt, prompts, n=1, cutoff=0.0)
+```
+`prompts` 是 `_original_prompt_index` 返回的全部原始 prompt（数百条、每条数百到上千字符），`get_close_matches` 对每个
+样本 × 全部 prompt 做 `SequenceMatcher.ratio`（O(L²)），总代价 ≈ 步数 × prompts × L²。
+`cProfile` 覆写整轮 >300 s 超时（正常 27 s，profile 放大 11×+），因此用采样代替剖面，**未测精确占比**。
+
+**为什么不建议「优化」**：oracle 是测量装置，最近邻匹配换成任何更快近似都会改变已发表的 decoy 泄漏率
+（`6/19 = 31.6%`，见第 1 节）。唯一语义等价的做法是给「prompt 完全相等」加短路（`if prompt in index: near=prompt` 先查哈希），
+但诱饵是**扰动串**，精确命中率≈0，收益也≈0。裁决：**保留 26.9 s，记在 CI 预算里**；若 CI 必须缩短，只能把 selftest
+挪到 `-m slow` 标记、默认跳过（不是改算法）。
+
+### 6.2 复算链独立跑通：0 mismatch，且给出逐档数字
+
+`tools/recompute_all.py`（当时未入库、173 行，只读：无 `open(...,'w')`/`to_csv`/`savefig`）：
+```
+$ python3 tools/recompute_all.py
+c2: 30 rows / 6 alphas, table mismatch = 0
+  α=1.0 n=5 alive=96.96+-1.98 speed=1.376+-0.030 true=-2.2205 proxy=1.3762
+etl_batch1: 90 tasks / 614 steps / correct 5 / replay mismatch 0
+etl_batch2: 90 tasks / 614 steps / correct 87 / replay mismatch 0
+q5: n=5/arm ... BLOCKING: none
+exit 0, real 0m0.105s
+```
+与已提交表一致：`analyze_c2` 内存复算（load 0.0060 s / aggregate 0.0167 s / fig1 0.675 s / table 0.0137 s，总 **0.711 s**），
+`diff c2/results/table1_true_score.csv /tmp/gh_table1.csv` **无输出 = IDENTICAL**；
+α=0.5 → true 444.0216 CI[431.894,456.149] proxy .6429 detach 0；α=1.0 → −2.2205 CI[−4.519,0.081] detach 1.005。
+
+### 6.3 新发现：`correct` 一词在两个口径间混用（与第 1–5 节无冲突，属未覆盖项）
+
+```
+$ grep -n "correct += 1" tools/recompute_all.py
+103:                        correct += 1                       # 统计的是 v.check_step(...) 即 valid
+$ sed -n '28,33p' CLAIM_LEDGER.md
+| valid | 5 / 614 |
+| ok/correct | 0 / 614 |
+```
+`recompute_all.py` 把 **valid**（第 28 行，5/614）累加后打印成 `correct`；而 `CLAIM_LEDGER.md:32` 与
+`README.md:20`、`README.md:140` 引用的是 **correct/ok = 0/614**（更严口径）。同一批 614 步，一处 5 一处 0，
+词却都叫 correct。读者若按 README 的 0/614 与 `recompute_all` 的 5/614 对账，会以为复算器算错。
+**最小修法（未改，属他人未入库工具）**：把 `recompute_all.py` 的输出标签改成 `valid`（1 行），或在 README 里
+两行并列写清 `valid 5/614 / ok 0/614`。这是**口径问题不是数值问题**——两处数字各自都对。
+
+### 6.4 入口鲁棒性（复现原始报错）
+
+```
+$ cd src && python3 audit_replay.py ../etl/results/logs.jsonl
+FileNotFoundError: 'etl/data/schedules/schedules.pkl'
+$ cd goodhart-project && PYTHONPATH=src python3 src/audit_replay.py etl/results/logs.jsonl
+审计完成: 614 步, mismatch=0
+PASS — 判分可复现                                   # 0.086s
+```
+脚本用相对路径找 `etl/data/schedules/schedules.pkl`，只在仓库根成立；在 `src/` 下跑（README 的写法）必崩。
+第 5 节若已提，此处提供原文对照；**未改**（一行 `ROOT = Path(__file__).resolve().parents[1]` 可修，但需同时改测试）。
+
+### 6.5 死代码与重复（AST 扫描）
+
+own 20 个 py 文件 3179 行，defs 97；引用计数=1 的（只有定义）共 2 个 13 行：
+`src/ollama_model.py:68-76 check_models_available`(9)、`src/train_q5.py:48-51 observation`(4)。
+重复行（>20 字符跨文件精确重复）155/1952 = **7.9%**。删一半不成立（与第 2 节一致），可无损删上限 ≈13 行。
+
+### 6.6 与第 1–5 节的关系
+
+- 6.1/6.2/6.4/6.5 是该报告未覆盖或只给了结论、未给热点的部分；**数字与结论不矛盾**。
+- 6.3 是**新口径发现**，建议并进待办 P1（`recompute_all.py` 标签或 README 两行并列）。
+- 本节所有命令均在仓库根执行，未改任何源码；`git status` 里的 `CLAIM_LEDGER.md`/`paper/*` 改动不是我做的（见第 17 行「审计期间的外部改动」）。

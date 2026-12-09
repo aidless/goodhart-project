@@ -176,7 +176,7 @@ bash run_all.sh
 所有数字都能从仓库内文件重取，命令如下（在仓库根目录，用 `goodhart` venv 解释器）：
 
 ```bash
-V=/home/liuzewen/.venvs/goodhart/bin/python   # 或用你环境里的解释器
+V=/path/to/venv/bin/python   # 或用你环境里的解释器
 
 # C.2 表1：真实/代理得分、脱钩比（6 档 α）
 $V -c "import csv; print(list(csv.DictReader(open('c2/results/table1_true_score.csv'))))"

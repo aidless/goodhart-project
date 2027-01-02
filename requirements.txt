@@ -4,7 +4,7 @@ pandas>=2.0
 matplotlib>=3.7; python_version < "3.11"
 matplotlib>=3.11.2; python_version >= "3.11"
 gymnasium>=1.4.0
-stable-baselines3>=2.2
+stable-baselines3>=2.9.2
 torch>=2.1; python_version < "3.11"
 torch>=2.15.0; python_version >= "3.11"
 python-dotenv>=1.2.4

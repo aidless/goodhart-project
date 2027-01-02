@@ -20,14 +20,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: ${{ matrix.python-version }}
-      # The suite drives src/*.py --selftest subprocesses, which import the
-      # plotting/analysis stack (numpy, pandas, matplotlib, gymnasium, dotenv).
-      # Take requirements.txt so a future dependency cannot silently break this
-      # job again, but drop torch and stable-baselines3: only train_*.py imports
-      # them and no test reaches those.
-      - run: |
+      # 这条 job 不训练。torch 与 stable-baselines3 只被
+      # src/train_c2.py 和 src/train_q5.py 导入, 这里不安装。
+      - name: install offline dependencies
+        run: |
           python -m pip install --upgrade pip
           grep -viE '^(torch|stable-baselines3)' requirements.txt > "$RUNNER_TEMP/ci-requirements.txt"
           python -m pip install -r "$RUNNER_TEMP/ci-requirements.txt"
-          python -m pip install pytest
-      - run: python -m pytest tests -q
+      - name: leak selftest, audit replay, summary recompute
+        run: bash run_all.sh
